@@ -6,6 +6,16 @@ from flask import Flask, request, session, redirect, url_for, render_template_st
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me")
 
+class _Fix:
+    """Vercel may pass the rewritten path /api/index; restore the original so routes match"""
+    def __init__(self, a): self.a = a
+    def __call__(self, env, start):
+        p = env.get("PATH_INFO", "")
+        if p.startswith("/api/index"):
+            env["PATH_INFO"] = p[len("/api/index"):] or "/"
+        return self.a(env, start)
+app.wsgi_app = _Fix(app.wsgi_app)
+
 def db():
     # new connection per request (serverless)
     return mysql.connector.connect(
@@ -104,13 +114,7 @@ def assign():
 @need("admin", "coordinator")
 def distribute():
     f = request.form
-    return act(lambda c: c.callproc("sp_distribute", tuple(int(f[k]) for k in "cikbq")), "Supplies distributed, stock updated.")
-
-@app.post("/donor/add")
-@need("admin", "coordinator")
-def add_donor():
-    f = request.form
-    return act(lambda c: c.execute("INSERT INTO donor(name,email,phone,city) VALUES (%s,%s,%s,%s)", (f["n"], f["e"], f["p"], f["y"])), "Donor added.")
+    return act(lambda c: c.callproc("sp_distribute", tuple(int(f[k]) for k in "cikbq")), "Supplies distributed.")
 
 VOL = '<div class="lead"><h1>{{hours|float}} hours given across {{tasks|length}} tasks</h1><p>Your assigned shifts are listed below.</p></div>\n<section><h2>My tasks</h2><ul class="log">{% for t in tasks %}<li><time>{{t.start_dt.strftime(\'%d %b %Y\')}}</time><strong>{{t.title}}</strong><span>{{t.start_dt.strftime(\'%H:%M\')}} to {{t.end_dt.strftime(\'%H:%M\')}}</span></li>\n{% else %}<li class="empty">No tasks assigned yet.</li>{% endfor %}</ul></section>'
 
@@ -129,36 +133,3 @@ DON = '<div class="lead"><h1>&#8377;{{\'{:,.0f}\'.format(ds|sum(attribute=\'amou
 def donor():
     ds = rows("SELECT c.name AS campaign, d.amount, d.donation_date FROM donation d JOIN campaign c ON d.campaign_id=c.campaign_id WHERE d.donor_id=%s", (session["ref"],))
     return page(DON, ds=ds)
-
-
-def run_script(cur, text):
-    """run a .sql file that uses DELIMITER (functions, triggers); returns list of errors"""
-    delim, buf, errs = ";", [], []
-    def flush():
-        stmt = "\n".join(buf).strip(); buf.clear()
-        if stmt:
-            try: cur.execute(stmt)
-            except mysql.connector.Error as e: errs.append(f"{e.msg} | {stmt[:60]}")
-    for line in text.splitlines():
-        if line.strip().upper().startswith("DELIMITER "):
-            delim = line.split()[1]; continue
-        if not buf and (not line.strip() or line.strip().startswith("--")): continue
-        if line.rstrip().endswith(delim):
-            buf.append(line.rstrip()[:-len(delim)]); flush()
-        else:
-            buf.append(line)
-    flush()
-    return errs
-
-@app.route("/setup")
-def setup():
-    """one-time: loads schema.sql into the connected database. Needs ?key=<SECRET_KEY>"""
-    if request.args.get("key") != app.secret_key or app.secret_key == "change-me":
-        return "Forbidden", 403
-    c = db(); cur = c.cursor()
-    cur.execute("SHOW TABLES LIKE 'users'")
-    if cur.fetchone():
-        c.close(); return "Database already set up. Nothing changed."
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "schema.sql")
-    errs = run_script(cur, open(path, encoding="utf-8").read()); c.commit(); c.close()
-    return "Setup finished with no errors." if not errs else "Finished with errors:\n" + "\n".join(errs), 200, {"Content-Type": "text/plain"}
