@@ -181,6 +181,8 @@ def setup():
     if request.args.get("key") != app.secret_key or app.secret_key == "change-me":
         return "Forbidden", 403
     c = db(); cur = c.cursor()
+    if request.args.get("force") == "1":
+        reset_db(cur)
     cur.execute("SHOW TABLES LIKE 'users'")
     if cur.fetchone():
         c.close(); return "Database already set up. Nothing changed."
@@ -213,3 +215,13 @@ def oops(e):
     from werkzeug.exceptions import HTTPException
     if isinstance(e, HTTPException): return e
     return f"Something went wrong: {type(e).__name__}: {e}", 500, {"Content-Type": "text/plain"}
+
+
+def reset_db(cur):
+    """/setup?force=1 : wipe this app's tables and objects so setup can start clean"""
+    cur.execute("SET FOREIGN_KEY_CHECKS=0")
+    cur.execute("SHOW TABLES"); 
+    for (t,) in cur.fetchall(): cur.execute(f"DROP TABLE IF EXISTS `{t}`")
+    for f in ("fn_campaign_total", "fn_volunteer_hours"): cur.execute(f"DROP FUNCTION IF EXISTS {f}")
+    for f in ("sp_add_donation", "sp_distribute"): cur.execute(f"DROP PROCEDURE IF EXISTS {f}")
+    cur.execute("SET FOREIGN_KEY_CHECKS=1")
