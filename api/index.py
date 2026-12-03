@@ -23,9 +23,24 @@ def db():
         user=os.environ["DB_USER"], password=os.environ["DB_PASSWORD"],
         database=os.environ.get("DB_NAME", "disaster_relief"))
 
-def rows(sql, params=()):
+def rows(sql, params=(), _retry=True):
     c = db(); cur = c.cursor(dictionary=True)
-    cur.execute(sql, params); out = cur.fetchall(); c.close(); return out
+    try:
+        cur.execute(sql, params); out = cur.fetchall()
+    except mysql.connector.Error as e:
+        c.close()
+        if _retry and getattr(e, "errno", None) == 1146:   # tables missing: load schema once, retry
+            auto_setup(); return rows(sql, params, False)
+        raise
+    c.close(); return out
+
+def auto_setup():
+    c = db(); cur = c.cursor()
+    cur.execute("SHOW TABLES LIKE 'users'")
+    if not cur.fetchone():
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "schema.sql")
+        run_script(cur, open(path, encoding="utf-8").read()); c.commit()
+    c.close()
 
 def write(fn):
     """run fn(cursor) in a transaction; flash DB errors (triggers) instead of crashing"""
