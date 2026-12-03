@@ -172,3 +172,29 @@ def setup():
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "schema.sql")
     errs = run_script(cur, open(path, encoding="utf-8").read()); c.commit(); c.close()
     return "Setup finished with no errors." if not errs else "Finished with errors:\n" + "\n".join(errs), 200, {"Content-Type": "text/plain"}
+
+
+@app.route("/health")
+def health():
+    """shows what is wrong with the database connection. Needs ?key=<SECRET_KEY>"""
+    if request.args.get("key") != app.secret_key or app.secret_key == "change-me":
+        return "Forbidden", 403
+    out = []
+    for k in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME", "SECRET_KEY"):
+        out.append(f"{k}: {'set' if os.environ.get(k) else 'MISSING'}")
+    try:
+        c = db(); cur = c.cursor()
+        cur.execute("SELECT DATABASE()"); out.append("connected to: " + str(cur.fetchone()[0]))
+        cur.execute("SHOW TABLES"); out.append("tables: " + ", ".join(r[0] for r in cur.fetchall()))
+        for obj in ("FUNCTION", "PROCEDURE"):
+            cur.execute(f"SHOW {obj} STATUS WHERE Db = DATABASE()"); out.append(obj.lower() + "s: " + ", ".join(r[1] for r in cur.fetchall()))
+        c.close()
+    except Exception as e:
+        out.append(f"ERROR {type(e).__name__}: {e}")
+    return "\n".join(out), 200, {"Content-Type": "text/plain"}
+
+@app.errorhandler(Exception)
+def oops(e):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(e, HTTPException): return e
+    return f"Something went wrong: {type(e).__name__}: {e}", 500, {"Content-Type": "text/plain"}
