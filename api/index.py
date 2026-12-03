@@ -7,12 +7,21 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me")
 
 class _Fix:
-    """Vercel may pass the rewritten path /api/index; restore the original so routes match"""
+    """Vercel rewrites every URL to /api/index and the real path is lost, so vercel.json passes it
+    as ?__p=/real/path. Put it back into PATH_INFO so Flask routes match."""
     def __init__(self, a): self.a = a
     def __call__(self, env, start):
-        p = env.get("PATH_INFO", "")
-        if p.startswith("/api/index"):
-            env["PATH_INFO"] = p[len("/api/index"):] or "/"
+        from urllib.parse import parse_qsl, urlencode
+        pairs = parse_qsl(env.get("QUERY_STRING", ""), keep_blank_values=True)
+        orig, rest = None, []
+        for k, v in pairs:
+            if k == "__p" and orig is None: orig = v
+            else: rest.append((k, v))
+        if orig is not None:
+            env["PATH_INFO"] = "/" + orig.lstrip("/")
+            env["QUERY_STRING"] = urlencode(rest)
+        elif env.get("PATH_INFO", "").startswith("/api/index"):
+            env["PATH_INFO"] = env["PATH_INFO"][len("/api/index"):] or "/"
         return self.a(env, start)
 app.wsgi_app = _Fix(app.wsgi_app)
 
